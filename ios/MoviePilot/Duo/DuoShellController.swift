@@ -89,7 +89,7 @@ private struct NativeUserMenuRequest {
   let token: UUID
   let document: String
   let action: ActionSnapshot
-  let completion: ([UIMenuElement]) -> Void
+  var completions: [(appearanceOnly: Bool, complete: ([UIMenuElement]) -> Void)]
 }
 
 /// 顶栏只在其展示声明改变时更新，普通页面刷新不能打断正在操作的系统菜单。
@@ -133,6 +133,9 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
   private let systemTabs = UITabBarController()
   private let searchHost = ContentHostController(rootId: nil)
   private lazy var searchNavigation = UINavigationController(rootViewController: searchHost)
+  private var playbackController: MediaPlaybackViewController?
+  private var playbackContainer: UIView?
+  private var playbackFullScreenConstraints: [NSLayoutConstraint] = []
   private var panelNavigation: UINavigationController?
   private var panelImages: NativePanelImageLoader?
   private var panelAction: ActionSnapshot?
@@ -208,6 +211,77 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     super.viewDidLayoutSubviews()
     synchronizeNavigationPreviewContext()
     coordinator.layoutChanged()
+    if let playbackContainer { view.bringSubviewToFront(playbackContainer) }
+  }
+
+  /// 在 Shell 中常驻同一播放器控制器，缩放时保留当前解码与播放状态。
+  func presentPlayback(_ controller: MediaPlaybackViewController) {
+    guard playbackController == nil, presentedViewController == nil else {
+      controller.closeFromShell()
+      return
+    }
+    playbackController = controller
+    addChild(controller)
+
+    let container = UIView()
+    container.accessibilityIdentifier = "playback-container"
+    container.backgroundColor = .black
+    container.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(container)
+    playbackContainer = container
+
+    controller.view.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(controller.view)
+    playbackFullScreenConstraints = [
+      container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      container.topAnchor.constraint(equalTo: view.topAnchor),
+      container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ]
+    NSLayoutConstraint.activate([
+      controller.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      controller.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      controller.view.topAnchor.constraint(equalTo: container.topAnchor),
+      controller.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    NSLayoutConstraint.activate(playbackFullScreenConstraints)
+    controller.didMove(toParent: self)
+    view.bringSubviewToFront(container)
+  }
+
+  /// 系统画中画已接管后隐藏 App 内的播放器，不再创建或摆放悬浮小窗。
+  func minimizePlayback(_ controller: MediaPlaybackViewController) {
+    guard playbackController === controller else { return }
+    playbackContainer?.isHidden = true
+  }
+
+  /// 系统返回 App 时恢复原来的全屏容器，解码器及时间轴始终保留。
+  func expandPlayback(_ controller: MediaPlaybackViewController) {
+    guard playbackController === controller else { return }
+    playbackContainer?.isHidden = false
+  }
+
+  /// 停止当前播放器并移除 Shell 托管的全屏或悬浮容器。
+  func closePlayback() {
+    playbackController?.closeFromShell()
+  }
+
+  /// 从 Shell 移除已停止的播放器并释放控制器父子关系与布局约束。
+  private func removePlayback(_ controller: MediaPlaybackViewController) {
+    guard playbackController === controller, let container = playbackContainer else { return }
+    controller.willMove(toParent: nil)
+    NSLayoutConstraint.deactivate(playbackFullScreenConstraints)
+    controller.view.removeFromSuperview()
+    controller.removeFromParent()
+    container.removeFromSuperview()
+    playbackController = nil
+    playbackContainer = nil
+    playbackFullScreenConstraints = []
+  }
+
+  /// 连接播放器关闭回调并执行 Shell 内的移除流程。
+  func closePlayback(_ controller: MediaPlaybackViewController) {
+    removePlayback(controller)
   }
 
   /// 预览只跨同一文档、主题与窗口保留，外观或身份变化不复用旧画面。
@@ -521,7 +595,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
   /// 等待较久后显示安全恢复入口；重试仅重新加载当前文档，不重放业务动作。
   func showStartupWait() {
     startupView?.showPageWait(
-      message: "页面仍在加载，正在等待连接和页面资源就绪。",
+      message: L10n.text("页面仍在加载，正在等待连接和页面资源就绪。"),
       retry: { [weak self] in
         guard let self, self.startupView != nil else { return }
         self.coordinator.reload()
@@ -547,7 +621,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     panel.backgroundColor = .systemBackground
     panel.translatesAutoresizingMaskIntoConstraints = false
     let title = UILabel()
-    title.text = "暂时无法打开 MoviePilot"
+    title.text = L10n.text("暂时无法打开 MoviePilot")
     title.font = .preferredFont(forTextStyle: .title2)
     title.adjustsFontForContentSizeCategory = true
     title.numberOfLines = 0
@@ -559,12 +633,12 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     detail.numberOfLines = 0
     var config: UIButton.Configuration = .filled()
     if #available(iOS 26.0, *) { config = .prominentGlass() }
-    config.title = "重新打开"
+    config.title = L10n.text("重新打开")
     let retry = UIButton(
       configuration: config,
       primaryAction: UIAction { [weak self] _ in self?.coordinator.reload() })
     var secondary = UIButton.Configuration.plain()
-    secondary.title = "更改服务地址"
+    secondary.title = L10n.text("更改服务地址")
     let change = UIButton(
       configuration: secondary, primaryAction: UIAction { [weak self] _ in self?.onConnection() })
     let stack = UIStackView(arrangedSubviews: [title, detail, retry, change])
@@ -760,12 +834,12 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
       ? [
         UIBarButtonItem(
           image: UIImage(systemName: "chevron.backward"),
-          primaryAction: UIAction(title: "返回") { [weak self] _ in
+          primaryAction: UIAction(title: L10n.text("返回")) { [weak self] _ in
             self?.coordinator.command(
               "navigation.back", payload: .object(["source": .string("button")]))
           })
       ] : nil
-    host.navigationItem.leftBarButtonItems?.first?.accessibilityLabel = "返回"
+    host.navigationItem.leftBarButtonItems?.first?.accessibilityLabel = L10n.text("返回")
     let previousMenu = host.navigationItem.rightBarButtonItems?.first
     let menu = connectionItem(
       overflow: trailing, enabled: snapshot.presentation?.overlayOpen != true, reusing: previousMenu
@@ -814,7 +888,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
       button.menu = UIMenu(children: items)
       button.showsMenuAsPrimaryAction = true
       button.isEnabled = snapshot.presentation?.overlayOpen != true
-      button.accessibilityLabel = "\(snapshot.route.title)，页内分类"
+      button.accessibilityLabel = L10n.format("%@，页内分类", snapshot.route.title)
       button.accessibilityValue = tabs.items.first { $0.id == tabs.selectedId }?.title
       button.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
       button.heightAnchor.constraint(equalToConstant: 44).isActive = true
@@ -868,7 +942,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     let existingContainer = item?.customView as? NativeMenuButtonContainer
     let existing = existingContainer?.button ?? (item?.customView as? NativeMenuButton)
     let button = existing ?? NativeMenuButton(configuration: configuration)
-    button.accessibilityLabel = "操作菜单"
+    button.accessibilityLabel = L10n.text("操作菜单")
     button.accessibilityIdentifier = "native-top-actions"
     button.isEnabled = enabled
     if existing == nil {
@@ -910,7 +984,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
       }
       // 旧前端的动态按钮未声明标题，按已确认的页面功能补全；新前端标题优先。
       let path = self.latest?.route.fullPath.components(separatedBy: "?")[0]
-      let legacyTitles = ["/recommend": "自定义推荐", "/discover": "自定义探索"]
+      let legacyTitles = ["/recommend": L10n.text("自定义推荐"), "/discover": L10n.text("自定义探索")]
       let title =
         !action.isGlobal && action.actionId.hasSuffix(":accessory")
           && (action.title == "当前页面" || action.title.hasSuffix(" · 更多"))
@@ -928,10 +1002,16 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
         self.coordinator.invoke(action, frame: frame)
       }
     }
+    let user = globals.filter { $0.actionId.hasSuffix(":global:profile") }
+    let appearance = user.filter { $0.panel != nil && $0.enabled && !$0.loading }
     let connection = UIMenu(
-      title: "连接与显示", image: UIImage(systemName: "gearshape"),
-      children: [
-        UIAction(title: "通知", image: UIImage(systemName: "bell.badge")) { [weak self] _ in
+      title: L10n.text("连接与显示"), image: UIImage(systemName: "gearshape"),
+      children: appearance.map { userSubmenu($0, appearanceOnly: true) } + [
+        LanguageSettings.menu { [weak self] language in
+          self?.coordinator.selectLanguage(language)
+        },
+        UIAction(title: L10n.text("通知"), image: UIImage(systemName: "bell.badge")) {
+          [weak self] _ in
           guard let self else { return }
           let settings = NotificationController(coordinator: self.coordinator)
           let navigation = UINavigationController(rootViewController: settings)
@@ -942,11 +1022,12 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
           navigation.sheetPresentationController?.detents = [.medium(), .large()]
           navigation.sheetPresentationController?.prefersGrabberVisible = true
           self.present(navigation, animated: true)
-        }
+        },
       ]
         + (coordinator.widgetsAvailable
           ? [
-            UIAction(title: "小组件", image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
+            UIAction(title: L10n.text("小组件"), image: UIImage(systemName: "square.grid.2x2")) {
+              [weak self] _ in
               guard let self, self.coordinator.widgetsAvailable else { return }
               let settings = WidgetController(coordinator: self.coordinator)
               let navigation = UINavigationController(rootViewController: settings)
@@ -959,18 +1040,19 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
               self.present(navigation, animated: true)
             }
           ] : []) + [
-          UIAction(title: "重新加载", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+          UIAction(title: L10n.text("重新加载"), image: UIImage(systemName: "arrow.clockwise")) {
+            [weak self] _ in
             self?.coordinator.reload()
           },
-          UIAction(title: "切换服务", image: UIImage(systemName: "server.rack")) { [weak self] _ in
+          UIAction(title: L10n.text("切换服务"), image: UIImage(systemName: "server.rack")) {
+            [weak self] _ in
             self?.onConnection()
           },
         ])
-    let user = globals.filter { $0.actionId.hasSuffix(":global:profile") }
     let common = globals.filter { !$0.actionId.hasSuffix(":global:profile") }
     var groups = [
       UIMenu(
-        title: "常用入口", options: .displayInline,
+        title: L10n.text("常用入口"), options: .displayInline,
         children: common.map(menuElement) + [connection] + user.map(menuElement))
     ]
     // 仪表盘的页面动作已经移到一级菜单，展开其子项后仍保留统一的页面分组标题。
@@ -984,7 +1066,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     }
     if !pageElements.isEmpty {
       groups.append(
-        UIMenu(title: "当前页面", options: .displayInline, children: pageElements))
+        UIMenu(title: L10n.text("当前页面"), options: .displayInline, children: pageElements))
     }
     let menu = UIMenu(children: groups)
     button.apply(menu: menu)
@@ -1001,7 +1083,8 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
   }
 
   /// 整个用户子菜单延迟到完整投影后再交给 UIKit，避免展开后仍沿用占位元素的高度。
-  private func userSubmenu(_ action: ActionSnapshot) -> UIMenuElement {
+  private func userSubmenu(_ action: ActionSnapshot, appearanceOnly: Bool = false) -> UIMenuElement
+  {
     let document = coordinator.navigationPreviewSession
     let image = action.panel?.profile?.image
     let context = "\(document ?? "")|\(action.ownerId)|\(image ?? "")"
@@ -1024,19 +1107,30 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
         completion([])
         return
       }
-      self.requestUserMenu(current, document: document, completion: completion)
+      self.requestUserMenu(
+        current, document: document, appearanceOnly: appearanceOnly, completion: completion)
     }
   }
 
   /// 未打开的面板只有摘要，先通知原网页打开，再等它发送包含最新权限项目的快照。
   private func requestUserMenu(
-    _ action: ActionSnapshot, document: String,
+    _ action: ActionSnapshot, document: String, appearanceOnly: Bool,
     completion: @escaping ([UIMenuElement]) -> Void
   ) {
-    userMenuRequest?.completion([])
+    // UIKit 可以同时解析用户和连接子菜单，同一网页面板合并等待，不能互相取消。
+    if var request = userMenuRequest, request.document == document,
+      request.action.actionId == action.actionId, request.action.ownerId == action.ownerId
+    {
+      request.completions.append((appearanceOnly, completion))
+      userMenuRequest = request
+      fulfillUserMenu()
+      return
+    }
+    for completion in userMenuRequest?.completions ?? [] { completion.complete([]) }
     userMenuTimeout?.invalidate()
     let request = NativeUserMenuRequest(
-      token: UUID(), document: document, action: action, completion: completion)
+      token: UUID(), document: document, action: action,
+      completions: [(appearanceOnly, completion)])
     userMenuRequest = request
     userMenuAction = action
     let token = request.token
@@ -1068,23 +1162,28 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     userMenuTimeout = nil
     let document = request.document
     let action = request.action
-    request.completion(
-      [
-        NativeUserMenu.menu(
-          title: current.title, snapshot: panel, avatar: userMenuAvatar?.image,
-          fallbackImage: symbol(current.icon)
-        ) { [weak self] id in
-          guard let self, self.coordinator.navigationPreviewSession == document,
-            let current = self.latest?.actions.first(where: {
-              $0.actionId == action.actionId && $0.ownerId == action.ownerId
-                && $0.enabled
-            })
-          else { return }
-          // 网页会在选择后释放本次面板；菜单关闭回调不能抢先撤销尚待执行的选择。
-          self.userMenuAction = nil
-          self.coordinator.invoke(current, panelEvent: "select", itemId: id)
-        }
-      ])
+    let select: (String) -> Void = { [weak self] id in
+      guard let self, self.coordinator.navigationPreviewSession == document,
+        let current = self.latest?.actions.first(where: {
+          $0.actionId == action.actionId && $0.ownerId == action.ownerId
+            && $0.enabled
+        })
+      else { return }
+      // 网页会在选择后释放本次面板；菜单关闭回调不能抢先撤销尚待执行的选择。
+      self.userMenuAction = nil
+      self.coordinator.invoke(current, panelEvent: "select", itemId: id)
+    }
+    for completion in request.completions {
+      if completion.appearanceOnly {
+        completion.complete(NativeUserMenu.appearance(snapshot: panel, onSelect: select))
+      } else {
+        completion.complete([
+          NativeUserMenu.menu(
+            title: current.title, snapshot: panel, avatar: userMenuAvatar?.image,
+            fallbackImage: symbol(current.icon), onSelect: select)
+        ])
+      }
+    }
   }
 
   /// 被动关闭、超时和会话释放都完成待处理回调，并归还网页原有面板状态。
@@ -1095,15 +1194,15 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     userMenuAction = nil
     userMenuTimeout?.invalidate()
     userMenuTimeout = nil
-    request?.completion([])
+    for completion in request?.completions ?? [] { completion.complete([]) }
     if let action { coordinator.invoke(action, panelEvent: "close") }
   }
 
   /// 通知属于其他登录身份时给出系统提示，不自动切换账号或加载外部地址。
   func showNotificationMessage(_ message: String) {
     guard presentedViewController == nil else { return }
-    let alert = UIAlertController(title: "通知", message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "好", style: .default))
+    let alert = UIAlertController(title: L10n.text("通知"), message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: L10n.text("好"), style: .default))
     present(alert, animated: true)
   }
 
@@ -1118,7 +1217,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     configuration.showsActivityIndicator = action.loading
     let button = UIButton(configuration: configuration)
     button.accessibilityLabel = action.title
-    button.accessibilityHint = hasMenu ? "显示操作菜单" : nil
+    button.accessibilityHint = hasMenu ? L10n.text("显示操作菜单") : nil
     button.isEnabled = action.enabled && !action.loading
     button.addAction(
       UIAction { [weak self, weak button] _ in
@@ -1183,8 +1282,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
     }
     if let controller = webSheet {
       if sheetAttachedID != descriptor.id {
-        // 同一系统 Sheet 切回父弹窗时，旧子窗的透明退出截图不能叠在新的 HTML 内容上。
-        sheetExitPlaceholder?.removeFromSuperview()
+        controller.prepareContentTransition(to: descriptor.id, placeholder: sheetExitPlaceholder)
         sheetExitPlaceholder = nil
       }
       sheetNavigation?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
@@ -1294,6 +1392,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
         return
       }
       self.sheetAttachmentIDs = [descriptor.id]
+      controller.finishContentTransition(to: descriptor.id)
       guard let navigation = self.sheetNavigation, navigation.presentingViewController == nil,
         self.presentedViewController == nil, self.nativeVisible,
         self.latest?.presentation?.sheet?.id == descriptor.id
@@ -1364,6 +1463,7 @@ final class DuoShellController: UIViewController, UIPopoverPresentationControlle
       }
       return
     }
+    webSheet?.cancelContentTransition()
     preserveWebSheetExit()
     sheetDismissing = true
     let token = UUID()
