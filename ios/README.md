@@ -54,9 +54,11 @@ bash scripts/build-ipa.sh 1.2.2
 
 从仓库根目录执行，产物位于 `artifacts/MoviePilot-1.2.2-unsigned.ipa`，同时生成 `SHA256SUMS`。脚本使用真机 iPhoneOS SDK 和 arm64 架构，默认 `com.moviepilot.app` 与生产 APNs，保留主包的推送/共享组和扩展的共享组元数据，并校验版本、ZIP 及 Mach-O 平台；安装者仍须自行重签。
 
-工程当前版本为 1.2.3、构建号为 13。主 App 的最低系统版本为 iOS 16.0，支持 iPhone 与 iPad；iPhone Duo 的合拢、半展开和完全展开姿态由同一套可调整窗口布局承载。小组件仍要求 iOS 17.0，iOS 26+ 使用系统 Liquid Glass。
+工程当前版本为 1.2.6、构建号为 1。主 App 的最低系统版本为 iOS 16.0，支持 iPhone 与 iPad；iPhone Duo 的合拢、半展开和完全展开姿态由同一套可调整窗口布局承载。小组件仍要求 iOS 17.0，iOS 26+ 使用系统 Liquid Glass。
 
-App 支持简体中文、繁体中文和英语。可在连接页右上角的语言菜单，或已连接页面的“操作菜单 → 连接与显示 → 语言”切换。连接后使用当前实例网页保存的 `MP_LOCALE`；从网页切换语言也会同步更新 App 原生菜单。语言按实例保留，切换会重新加载当前页面。
+App 支持简体中文、繁体中文和英语。可在连接页右上角的语言菜单，或已连接页面的“操作菜单 → 连接与显示 → 语言”切换。主题也统一在“连接与显示 → 主题”调整，继续使用网页的主题面板与已保存偏好；App 用户菜单不再重复显示主题和语言，普通网页与 PWA 的用户菜单不变。连接后使用当前实例网页保存的 `MP_LOCALE`；从网页切换语言也会同步更新 App 原生菜单。语言按实例保留，切换会重新加载当前页面。
+
+设置与搜索弹窗回归使用 `scripts/settings-search-fixture.py --frontend /path/to/frontend/dist --poster /path/to/test.jpg`，只监听 `127.0.0.1:5319`。设置 `TEST_RUNNER_MOVIEPILOT_E2E_SERVER=http://127.0.0.1:5319`、`TEST_RUNNER_MOVIEPILOT_E2E_USERNAME=startup-fixture`、`TEST_RUNNER_MOVIEPILOT_E2E_PASSWORD=fixture-only`，执行 `NativeFrameworkTests/testSettingsAndSearchSheetsAcceptance`，验证设置入口、单项过滤半屏关闭及共享选集信息。图片域名 `qa-image.test` 为合成占位，浏览器验收可拦截到指定的本机 JPEG；该用例不代表真实媒体服务器与海报网络验收。模拟器验收的构建缓存、夹具和 `.xcresult` 使用内置盘的 `~/Library/Caches/MoviePilotSimulator/<任务名>/`，验收后清理该任务目录；依赖复用 `/Volumes/DISK/Xcode/SourcePackages`。其他构建与发版校验产物放在 `/Volumes/DISK/TmpBuild/`。
 
 发布新版本时先更新 ios/project.yml 与已提交工程中的版本号，再将版本标签推到 GitHub。Release IPA 会复用现有检查，成功后构建对应版本并发布 IPA 和校验文件。
 
@@ -91,25 +93,30 @@ TEST_RUNNER_MOVIEPILOT_E2E_SERVICE_WAIT=1 xcodebuild test \
 
 原生媒体播放回归使用含双音轨的短视频、同名 SRT 字幕和 LRC 歌词，通过正式原生桥打开本地与 STRM 剧集以及音乐单曲：
 
+视频进度栏下只保留字幕与音轨按钮；画中画和倍速统一放在右上角播放菜单，避免全屏底栏重复入口。传输控制采用白色图标以匹配系统画中画控件。
+
 ```sh
-python3 -c 'from pathlib import Path; Path("/tmp/moviepilot-playback.zh-CN.srt").write_text("1\n00:00:00,000 --> 00:02:00,000\n字幕验收\n", encoding="utf-8")'
-python3 -c 'from pathlib import Path; Path("/tmp/moviepilot-playback.lrc").write_text("[00:00.00]开头歌词\n[00:02.00]副歌高亮\n", encoding="utf-8")'
+python3 -c 'from pathlib import Path; Path("/Volumes/DISK/TmpBuild/moviepilot-playback.zh-CN.srt").write_text("1\n00:00:00,000 --> 00:02:00,000\n字幕验收\n", encoding="utf-8")'
+python3 -c 'from pathlib import Path; Path("/Volumes/DISK/TmpBuild/moviepilot-playback.lrc").write_text("[00:00.00]开头歌词\n[00:02.00]副歌高亮\n", encoding="utf-8")'
 ffmpeg -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 \
-  -f lavfi -i sine=frequency=660 -i /tmp/moviepilot-playback.zh-CN.srt \
+  -f lavfi -i sine=frequency=660 -i /Volumes/DISK/TmpBuild/moviepilot-playback.zh-CN.srt \
   -t 120 -map 0:v -map 1:a -map 2:a -map 3:s -c:v libx264 -pix_fmt yuv420p \
-  -c:a aac -c:s mov_text -movflags +faststart /tmp/moviepilot-playback.mp4
-python3 scripts/media-playback-fixture.py --media /tmp/moviepilot-playback.mp4 \
+  -c:a aac -c:s mov_text -movflags +faststart /Volumes/DISK/TmpBuild/moviepilot-playback.mp4
+python3 scripts/media-playback-fixture.py --media /Volumes/DISK/TmpBuild/moviepilot-playback.mp4 \
   --poster ../MoviePilot-Frontend/src/assets/images/no-image.jpeg
 # 另开终端，使用专用模拟器运行：
-xcodebuild test \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test \
   -project ios/MoviePilot.xcodeproj -scheme MoviePilot \
   -destination 'platform=iOS Simulator,id=你的模拟器UUID' \
+  -derivedDataPath /Volumes/DISK/TmpBuild/PlaybackDerivedData \
+  -clonedSourcePackagesDirPath /Volumes/DISK/Xcode/SourcePackages \
+  -resultBundlePath /Volumes/DISK/TmpBuild/Playback.xcresult \
   -only-testing:MoviePilotUITests/MediaPlaybackTests CODE_SIGN_IDENTITY=-
 ```
 
 需要与这次未发布的后端接口端到端联调时，额外准备 MoviePilot 测试虚拟环境中的独立媒体路由服务并在 App 仓库提供 `scripts/media-playback-fixture.py --backend http://127.0.0.1:5319 --frontend http://127.0.0.1:5181`；媒体请求只转发到合成账号和临时媒体文件使用的本机接口，不能指向运行中的真实实例。前端开发服务器可将 API 代理设置为 `http://127.0.0.1:5318`。启动页面“产品影片详情、产品音乐详情、产品文件管理、产品整理历史”链接经本地 Vite 打开实际 Vue 产品入口。
 
-该夹具只监听 `127.0.0.1:5317`，本地、STRM 和音乐路径都必须收到播放器 Range 请求；UI 测试检查原生视频与音乐布局、进度、暂停/继续、跳转、外挂字幕读取及 LRC 歌词高亮，以及影片/音乐详情、文件管理和整理历史的产品入口，并将关键页面截图保存在测试结果中。后端自身的本地文件、STRM 代理、SRT/LRC 和季集映射仍由 MoviePilot 后端测试覆盖。
+该夹具默认只监听 `127.0.0.1:5317`；另启 `--ipv6 --port 5320` 可覆盖 IPv6 直连。本地、STRM 和音乐路径都必须收到播放器 Range 请求；UI 测试检查原生视频与音乐布局、进度、画面点击只切换控制条、暂停/继续、10 秒跳转、系统画中画、外挂字幕读取及 LRC 歌词高亮，以及影片/音乐详情、文件管理和整理历史的产品入口，并将关键页面截图保存在测试结果中。画中画由 `AVPictureInPictureController` 直接接管解码器的 `AVSampleBufferDisplayLayer`，不再创建 App 内浮窗；系统关闭结束播放，系统返回按钮恢复原全屏及进度。部分模拟器运行时会报告系统画中画不受支持，此项自动跳过，需在实体 iPhone 检查桌面悬浮、拖动、缩放、锁屏及来电中断。后端自身的本地文件、STRM 代理、SRT/LRC 和季集映射仍由 MoviePilot 后端测试覆盖。
 
 多服务和密码记忆回归复用同一夹具，在两个终端分别运行：
 

@@ -2,7 +2,7 @@
 
 ## 两套界面实现
 
-- `ios/MoviePilot/ShellController.swift` 与 `BottomNavigationView.swift` 保留上游 `f72877f5722e499e17de38f5db064b11cff54a18` 的原始内容。Python 回归校验 SHA-256，防止 Duo 调整意外改动原版导航。
+- `ios/MoviePilot/ShellController.swift` 与 `BottomNavigationView.swift` 保留上游 `7e2577fd5d6498421c76197980e9ef8a47fcb4c3` 的原始内容。Python 回归校验 SHA-256，防止 Duo 调整意外改动原版导航。
 - `DeviceShellFactory` 在建立认证后的界面时选择实现。只有已确认的 Duo 型号 `iPhone19,4` 使用 `Duo/DuoShellController.swift`；iPhone 18、其他直板机型、iPad 和未知型号使用原版。
 - 真机通过 `uname` 获取型号，模拟器使用系统的 `SIMULATOR_MODEL_IDENTIFIER`。不根据屏幕宽度、设备名称或系统版本猜测型号。
 - 两套界面通过 `NativeShell` 共用原有登录、WebCoordinator、单一 WebView 和业务通信。协议遵循在独立文件声明，不修改原版界面文件。
@@ -49,3 +49,12 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild test \
 当前仅核心单元测试、Python 检查、语言 bootstrap 测试和 Swift 格式检查通过。Xcode 等待官方下载约 910 MB 的 VLCKit 二进制包；2026-11-16 的代理和直连采样均仅约 13–21 KB/s。模拟器构建、11 项宿主界面测试（包括新增播放器容器测试）、设备构建与新功能真机验收均尚未完成。此分支仅供继续验证，不能作为已验证的续签安装版本。
 
 继续工作时先完成依赖解析并验证校验和，运行 MoviePilotLayoutTests、模拟器 build-for-testing 和个人签名真机构建；确认播放／小窗／嵌套弹窗／语言切换的行为，再将此更新合入适配分支。稳定安装提交仍为 `7bd8e21`。
+
+
+## 2026-11-23 待验证更新
+
+待验证分支继续同步到上游 `7e2577fd5d6498421c76197980e9ef8a47fcb4c3`（1.2.6），移植系统画中画的宿主显隐、音乐播放及设置菜单合并回调修复，保留独立 Duo 系统标签栏和搜索宿主。上游重写了历史，采用上一已审查上游树到新上游树的三方差异同步，并记录新上游为合并父提交；上游已移除的截图目录同步移除。
+
+168 核心测试、6 Python 检查、3 语言脚本测试、Swift 格式及原版文件一致性检查通过。官方 VLCKit 910 MB 下载本次探测仍约 17 KB/s，Xcode 停留在依赖解析，未完成模拟器构建、11 项 hosted tests 或新版设备构建。不得将此草稿当作验证通过的安装版本。稳定分支仍为 7bd8e21。
+
+上游 1.2.1 已包含 Duo 的系统操作栏处理（`isIPhoneDuo` / `configureDuoSystemOperationBar`），与本 fork 的原生 UITabBarController + UISearchTab 容器不同。后续上游 Duo 变化须单独向用户报告并比较，不能未经明确选择就替换此独立实现。

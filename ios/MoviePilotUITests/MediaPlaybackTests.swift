@@ -35,6 +35,175 @@ final class MediaPlaybackTests: XCTestCase {
     XCTAssertGreaterThan(stats["lyrics_requests"] ?? 0, 0)
   }
 
+  /// 单独验证原生音乐页的专辑封面、圆形控制键与同步歌词。
+  func testNativeMusicNowPlayingLayout() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    try await authenticate()
+    try await verifyMusicPlayback(app.webViews.buttons["播放音乐单曲"])
+  }
+
+  /// 曲目队列的左右控制切换上下曲。
+  func testMusicTrackControlsMoveWithinQueue() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    try await authenticate()
+    app.webViews.buttons["播放队列第二首"].tap()
+    let previous = app.buttons["music-playback-back"]
+    let next = app.buttons["music-playback-forward"]
+    let title = app.staticTexts["music-playback-title"]
+    XCTAssertTrue(title.waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertTrue(previous.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(previous.isEnabled, "第二首歌曲应能切回上一首")
+    XCTAssertTrue(next.isEnabled, "存在后续曲目时下一首应可操作")
+    previous.tap()
+    for _ in 0..<60 where title.label != "测试音乐歌曲" {
+      try await Task.sleep(for: .milliseconds(250))
+    }
+    XCTAssertEqual(title.label, "测试音乐歌曲")
+    XCTAssertTrue(next.isEnabled)
+    next.tap()
+    for _ in 0..<60 where title.label != "测试音乐歌曲二" {
+      try await Task.sleep(for: .milliseconds(250))
+    }
+    XCTAssertEqual(title.label, "测试音乐歌曲二")
+    app.buttons["关闭播放器"].tap()
+  }
+
+  /// 长按仪表板真实卡片显示原生菜单，并验证本地播放器实际请求媒体和推进进度。
+  func testDashboardMediaCardsPlayLocally() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    try await authenticate()
+    let dashboard = app.webViews.links["产品仪表板"]
+    XCTAssertTrue(dashboard.waitForExistence(timeout: 10), app.debugDescription)
+    dashboard.tap()
+    for (index, titleText) in ["继续观看演示卡片", "最近入库演示海报"].enumerated() {
+      let card = app.webViews.otherElements[titleText].firstMatch
+      XCTAssertTrue(card.waitForExistence(timeout: 30), app.debugDescription)
+      XCTAssertTrue(card.isHittable, app.debugDescription)
+      card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 1)
+
+      let play = app.buttons["播放"]
+      XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
+      XCTAssertTrue(app.buttons["在 Emby 中打开"].exists, app.debugDescription)
+      play.tap()
+
+      let progress = app.sliders["playback-progress"]
+      XCTAssertTrue(progress.waitForExistence(timeout: 20), app.debugDescription)
+      try await waitForPlaybackProgress(progress)
+      try await waitForCounter("dashboard_range_requests", minimum: index + 1)
+      attachScreenshot(named: "仪表板媒体卡片\(index + 1)长按本地播放")
+      app.buttons["关闭播放器"].tap()
+      XCTAssertTrue(progress.waitForNonExistence(timeout: 10))
+    }
+  }
+
+  /// 控制条自动隐藏后反复点击画面只切换可见性，播放进度应持续增长。
+  func testVideoSurfaceTapsOnlyToggleControls() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    try await authenticate()
+    app.webViews.buttons["播放本地剧集"].tap()
+    let slider = app.sliders["playback-progress"]
+    XCTAssertTrue(slider.waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertFalse(app.buttons["小窗播放"].exists, "画中画入口只放在右上角菜单")
+    XCTAssertFalse(app.buttons["播放速度"].exists, "倍速入口只放在右上角菜单")
+    XCTAssertTrue(
+      app.descendants(matching: .any)["playback-track-options"].waitForExistence(timeout: 5),
+      app.debugDescription)
+    let menuButton = app.buttons["更多播放选项"]
+    menuButton.tap()
+    let pipMenuItem = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label == %@", "小窗播放")).firstMatch
+    let speedMenuItem = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label == %@", "播放速度")).firstMatch
+    XCTAssertTrue(pipMenuItem.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(speedMenuItem.exists, app.debugDescription)
+    menuButton.tap()
+    let restart = app.alerts.buttons["从头开始"]
+    if restart.waitForExistence(timeout: 2) { restart.tap() }
+    try await waitForPlaybackProgress(slider)
+    attachScreenshot(named: "全屏播放器-白色玻璃按钮")
+    let close = app.buttons["关闭播放器"]
+    let hidden = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "hittable == false"), object: close)
+    await fulfillment(of: [hidden], timeout: 12)
+    let surface = app.otherElements["视频画面"].coordinate(
+      withNormalizedOffset: CGVector(dx: 0.08, dy: 0.38))
+    for _ in 0..<3 {
+      surface.tap()
+      XCTAssertTrue(close.isHittable, app.debugDescription)
+      XCTAssertTrue(app.buttons["暂停"].isHittable, "画面点击不能改变播放状态")
+      let position = String(describing: slider.value ?? "")
+      try await waitForPlaybackProgress(slider, after: position)
+      surface.tap()
+      XCTAssertFalse(close.isHittable)
+    }
+    surface.tap()
+    app.buttons["暂停"].tap()
+    XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5))
+    close.tap()
+  }
+
+  /// 无可选字幕或音轨时，底栏不应留下空的玻璃胶囊。
+  func testTrackOptionsPillHidesWhenNoTrackActions() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    try await authenticate()
+    app.webViews.buttons["播放音乐单曲"].tap()
+    XCTAssertTrue(app.staticTexts["music-playback-title"].waitForExistence(timeout: 15))
+    XCTAssertTrue(
+      app.descendants(matching: .any)["playback-track-options"].waitForNonExistence(timeout: 5),
+      app.debugDescription)
+    app.buttons["关闭播放器"].tap()
+  }
+
+  /// AVKit 确认画中画接管后隐藏 App 播放层，切到桌面仍由系统窗口播放。
+  func testSystemPictureInPictureContinuesOnHomeScreen() async throws {
+    _ = try await fixtureStats()
+    continueAfterFailure = false
+    app = launch()
+    defer { app.terminate() }
+    try await authenticate()
+    let entry = app.webViews.buttons["播放本地剧集"]
+    entry.tap()
+    let progress = app.sliders["playback-progress"]
+    XCTAssertTrue(progress.waitForExistence(timeout: 15), app.debugDescription)
+    let resume = app.alerts.buttons["继续播放"]
+    if resume.waitForExistence(timeout: 2) { resume.tap() }
+    try await waitForPlaybackProgress(progress)
+    let menuButton = app.buttons["更多播放选项"]
+    revealVideoControls()
+    attachScreenshot(named: "全屏播放器-系统圆形按钮")
+    menuButton.tap()
+    let pictureInPicture = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label == %@", "小窗播放")).firstMatch
+    XCTAssertTrue(pictureInPicture.waitForExistence(timeout: 5), app.debugDescription)
+    for _ in 0..<60 where !pictureInPicture.isEnabled {
+      try await Task.sleep(for: .milliseconds(250))
+    }
+    guard pictureInPicture.isEnabled else {
+      throw XCTSkip("当前运行环境没有提供可启动的系统画中画。")
+    }
+    pictureInPicture.tap()
+    let started = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "hittable == true"), object: entry)
+    await fulfillment(of: [started], timeout: 10)
+    XCTAssertFalse(app.staticTexts["mini-playback-title"].exists, "系统画中画不应创建 App 内悬浮层")
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+    let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    attachment.name = "iOS 系统桌面画中画"
+    attachment.lifetime = .keepAlways
+    add(attachment)
+  }
+
   /// 产品 Vue 搜索页经原生分类搜索媒体库，并按单集或单曲打开实际播放器。
   func testMediaLibrarySearchUsesProductPageAndPlaysResults() async throws {
     continueAfterFailure = false
@@ -154,28 +323,13 @@ final class MediaPlaybackTests: XCTestCase {
     revealVideoControls()
     let slider = app.sliders["playback-progress"]
     XCTAssertTrue(slider.waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertTrue(app.buttons["后退 15 秒"].exists)
-    XCTAssertTrue(app.buttons["前进 15 秒"].exists)
+    XCTAssertTrue(app.buttons["后退 10 秒"].exists)
+    XCTAssertTrue(app.buttons["前进 10 秒"].exists)
     let startingProgress = String(describing: slider.value ?? "")
     try await waitForPlaybackProgress(slider, after: startingProgress)
     let pause = app.buttons["暂停"]
     revealVideoControls()
     XCTAssertTrue(pause.exists, app.debugDescription)
-    if item == "local" {
-      let miniWindow = app.buttons["小窗播放"]
-      XCTAssertTrue(miniWindow.waitForExistence(timeout: 5), app.debugDescription)
-      miniWindow.tap()
-      let miniTitle = app.staticTexts["mini-playback-title"]
-      XCTAssertTrue(miniTitle.waitForExistence(timeout: 10), app.debugDescription)
-      XCTAssertTrue(launchButton.isHittable, "小窗播放时原页面仍可操作")
-      let initialPosition = miniTitle.value as? String
-      XCTAssertNotNil(initialPosition)
-      try await waitForMiniProgress(miniTitle, after: initialPosition ?? "")
-      attachScreenshot(named: "视频小窗播放")
-      app.buttons["返回全屏"].tap()
-      XCTAssertTrue(slider.waitForExistence(timeout: 10), app.debugDescription)
-      revealVideoControls()
-    }
     pause.tap()
     let play = app.buttons["播放"]
     XCTAssertTrue(play.waitForExistence(timeout: 5), app.debugDescription)
@@ -217,10 +371,10 @@ final class MediaPlaybackTests: XCTestCase {
       }
       slider.adjust(toNormalizedSliderPosition: 0.55)
       try await waitForPlaybackProgress(slider, minimum: 0.5)
-      app.buttons["后退 15 秒"].tap()
-      // 120 秒合成视频从 55% 回退 15 秒后约为 42%。
-      try await waitForPlaybackProgress(slider, minimum: 0.3, maximum: 0.48)
-      app.buttons["前进 15 秒"].tap()
+      app.buttons["后退 10 秒"].tap()
+      // 120 秒合成视频从 55% 回退 10 秒后约为 47%。
+      try await waitForPlaybackProgress(slider, minimum: 0.4, maximum: 0.51)
+      app.buttons["前进 10 秒"].tap()
       try await waitForPlaybackProgress(slider, minimum: 0.5)
       app.buttons["关闭播放器"].tap()
       XCTAssertTrue(videoSurface.waitForNonExistence(timeout: 10))
@@ -248,11 +402,25 @@ final class MediaPlaybackTests: XCTestCase {
     XCTAssertTrue(title.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(["测试音乐歌曲", "晴天"].contains(title.label))
     XCTAssertTrue(app.staticTexts["周杰伦"].exists)
-    let artwork = app.otherElements["music-playback-artwork"]
+    let artwork = app.images["music-playback-artwork"]
     let lyrics = app.descendants(matching: .any)["music-playback-lyrics"]
     XCTAssertTrue(artwork.waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(lyrics.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertGreaterThan(artwork.frame.width, 180)
+    XCTAssertEqual(artwork.value as? String, "专辑封面已加载")
+    XCTAssertLessThanOrEqual(abs(artwork.frame.width - artwork.frame.height), 3)
+    let close = app.buttons["music-playback-close"]
+    let play = app.buttons["music-playback-toggle"]
+    XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(play.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertEqual(close.frame.width, 44, accuracy: 3)
+    XCTAssertEqual(close.frame.width, close.frame.height, accuracy: 3)
+    XCTAssertEqual(play.frame.width, 76, accuracy: 3)
+    XCTAssertEqual(play.frame.width, play.frame.height, accuracy: 3)
+    XCTAssertTrue(title.frame.height > 24, "曲名必须完整显示在音乐界面")
     XCTAssertLessThanOrEqual(abs(artwork.frame.midX - app.frame.midX), 3)
+    XCTAssertLessThanOrEqual(abs(title.frame.midX - artwork.frame.midX), 3)
+    XCTAssertLessThanOrEqual(abs(app.staticTexts["周杰伦"].frame.midX - artwork.frame.midX), 3)
     XCTAssertLessThanOrEqual(abs(lyrics.frame.midX - app.frame.midX), 3)
     let firstLyric = app.buttons["playback-lyric-line-0"]
     let chorusLyric = app.buttons["playback-lyric-line-1"]
@@ -261,6 +429,7 @@ final class MediaPlaybackTests: XCTestCase {
     let progress = app.sliders["playback-progress"]
     try await waitForPlaybackProgress(progress)
     try await waitForCounter("lyrics_requests", minimum: 1)
+    chorusLyric.tap()
     try await waitForLyricsHighlight(chorusLyric)
     attachScreenshot(named: "音乐播放器与实时歌词")
 
@@ -270,15 +439,6 @@ final class MediaPlaybackTests: XCTestCase {
     XCTAssertTrue(app.buttons["播放"].waitForExistence(timeout: 5), app.debugDescription)
     app.buttons["关闭播放器"].tap()
     XCTAssertTrue(title.waitForNonExistence(timeout: 10), app.debugDescription)
-  }
-
-  /// 在小窗状态等待时间标签变化，证明 VLC 解码会话没有随全屏关闭而停止。
-  private func waitForMiniProgress(_ title: XCUIElement, after initial: String) async throws {
-    for _ in 0..<40 {
-      if let current = title.value as? String, current != initial { return }
-      try await Task.sleep(for: .milliseconds(250))
-    }
-    XCTFail("小窗播放时进度没有继续前进")
   }
 
   /// 等待指定 LRC 行成为当前播放行，验证高亮状态来自实际播放器时间。
@@ -312,19 +472,21 @@ final class MediaPlaybackTests: XCTestCase {
     let password = app.secureTextFields["密码"]
     replaceText(password, with: "fixture-only")
     password.typeText("\n")
+    XCTAssertTrue(readyElement.waitForExistence(timeout: 30), app.debugDescription)
   }
 
   /// 控制层淡出后用一次画面点击恢复，不用尚未启用的进度滑块判断控制层是否可见。
   private func revealVideoControls() {
     let surface = app.otherElements["视频画面"].coordinate(
-      withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+      withNormalizedOffset: CGVector(dx: 0.08, dy: 0.38))
     if !app.buttons["关闭播放器"].isHittable { surface.tap() }
   }
 
   /// 使用空的实例选择状态启动 App，通过真实地址表单连接本机夹具。
   private func launch(address baseAddress: URL? = nil) -> XCUIApplication {
-    statsBase = URL(
-      string: baseAddress?.port == 5181 ? "http://127.0.0.1:5318" : "http://127.0.0.1:5317")!
+    statsBase =
+      baseAddress?.port == 5181
+      ? URL(string: "http://127.0.0.1:5318")! : baseAddress ?? base
     let application = XCUIApplication()
     application.launchArguments = [
       "-moviepilot.instance.selected.v1", "", "-AppleLanguages", "(zh-Hans)", "-AppleLocale",
